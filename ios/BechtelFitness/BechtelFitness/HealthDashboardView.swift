@@ -61,13 +61,13 @@ struct HealthDashboardContent: View {
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Readiness score")
-                .accessibilityValue("\(manager.readinessScoreText) out of 100")
+                .accessibilityValue(manager.readinessScore == nil ? "Not enough data" : "\(manager.readinessScoreText) out of 100")
             }
 
-            ProgressView(value: manager.readinessScore)
+            ProgressView(value: manager.readinessScore ?? 0)
                 .tint(AppTheme.gold)
                 .accessibilityLabel("Readiness progress")
-                .accessibilityValue("\(manager.readinessScoreText) percent")
+                .accessibilityValue(manager.readinessScore == nil ? "Not enough data" : "\(manager.readinessScoreText) percent")
 
             HStack {
                 Label(manager.lastUpdatedText, systemImage: manager.isRefreshing ? "arrow.triangle.2.circlepath" : "checkmark.seal.fill")
@@ -125,6 +125,17 @@ struct HealthDashboardContent: View {
 
             Text(manager.recoveryGuidance)
                 .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+
+            Label(manager.readinessConfidenceText, systemImage: "waveform.path.ecg")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(AppTheme.blue)
+
+            Text(manager.readinessExplanation)
+                .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

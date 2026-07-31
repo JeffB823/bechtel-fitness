@@ -6,6 +6,37 @@ private enum HealthKitExportError: Error {
     case missingWorkout
 }
 
+private struct ReadinessSignal {
+    let comparison: String
+    let normalizedDifference: Double
+}
+
+private func isAsleepSample(_ sample: HKCategorySample) -> Bool {
+    sample.value == HKCategoryValueSleepAnalysis.asleepUnspecified.rawValue ||
+    sample.value == HKCategoryValueSleepAnalysis.asleepCore.rawValue ||
+    sample.value == HKCategoryValueSleepAnalysis.asleepDeep.rawValue ||
+    sample.value == HKCategoryValueSleepAnalysis.asleepREM.rawValue
+}
+
+private func mergedSleepHours(_ samples: [HKCategorySample]) -> Double {
+    let intervals = samples
+        .map { ($0.startDate, $0.endDate) }
+        .sorted { $0.0 < $1.0 }
+    guard var current = intervals.first else { return 0 }
+
+    var total: TimeInterval = 0
+    for interval in intervals.dropFirst() {
+        if interval.0 <= current.1 {
+            current.1 = max(current.1, interval.1)
+        } else {
+            total += current.1.timeIntervalSince(current.0)
+            current = interval
+        }
+    }
+    total += current.1.timeIntervalSince(current.0)
+    return total / 3600
+}
+
 @MainActor
 final class HealthKitManager: ObservableObject {
     @Published private(set) var authorizationMessage = "Connect Apple Health to see today's recovery signals."
@@ -15,6 +46,9 @@ final class HealthKitManager: ObservableObject {
     @Published private(set) var restingHeartRate: Double?
     @Published private(set) var hrv: Double?
     @Published private(set) var weight: Double?
+    @Published private(set) var sleepBaseline: Double?
+    @Published private(set) var restingHeartRateBaseline: Double?
+    @Published private(set) var hrvBaseline: Double?
     @Published private(set) var isRefreshing = false
     @Published private(set) var lastUpdated: Date?
 
@@ -49,34 +83,26 @@ final class HealthKitManager: ObservableObject {
         return String(format: "%.1f lb", weight)
     }
 
-    var readinessScore: Double {
-        var score = 0.55
+    var readinessScore: Double? {
+        let signals = readinessSignals
+        guard signals.count >= 2 else { return nil }
 
-        if let sleepHours {
-            score += min(max((sleepHours - 6.0) / 3.0, -0.25), 0.25)
-        }
-
-        if let restingHeartRate, restingHeartRate > 0 {
-            score += restingHeartRate <= 62 ? 0.1 : restingHeartRate >= 75 ? -0.12 : 0
-        }
-
-        if let hrv, hrv > 0 {
-            score += hrv >= 45 ? 0.1 : hrv <= 25 ? -0.1 : 0
-        }
-
-        return min(max(score, 0), 1)
+        let averageDifference = signals.reduce(0) { $0 + $1.normalizedDifference } / Double(signals.count)
+        return min(max(0.5 + (averageDifference * 0.35), 0), 1)
     }
 
     var readinessScoreText: String {
+        guard let readinessScore else { return "—" }
         let score = Int((readinessScore * 100).rounded())
         return "\(score)"
     }
 
     var readinessColor: Color {
+        guard let readinessScore else { return .secondary }
         switch readinessScore {
-        case 0.75...:
+        case 0.68...:
             return .green
-        case 0.5..<0.75:
+        case 0.45..<0.68:
             return .blue
         default:
             return .orange
@@ -84,15 +110,15 @@ final class HealthKitManager: ObservableObject {
     }
 
     var recoveryGuidance: String {
-        if sleepHours == nil && restingHeartRate == nil && hrv == nil {
-            return "Once Health access is allowed, this tab will use sleep, resting heart rate, HRV, steps, active energy, and body weight to give you a simple daily training read."
+        guard let readinessScore else {
+            return "More recovery data is needed before suggesting training intensity. Wear your Apple Watch overnight and allow access to sleep, resting heart rate, and HRV."
         }
 
-        if readinessScore >= 0.75 {
+        if readinessScore >= 0.68 {
             return "Good day to train hard. Keep the warm-up honest and use your first working sets to confirm the signal."
         }
 
-        if readinessScore >= 0.5 {
+        if readinessScore >= 0.45 {
             return "Normal training day. Push if the bar speed is there, but keep a little room for recovery."
         }
 
@@ -100,14 +126,37 @@ final class HealthKitManager: ObservableObject {
     }
 
     var readinessTitle: String {
+        guard let readinessScore else { return "More Data Needed" }
         switch readinessScore {
-        case 0.75...:
+        case 0.68...:
             return "Green Light"
-        case 0.5..<0.75:
+        case 0.45..<0.68:
             return "Train Smart"
         default:
             return "Recovery Bias"
         }
+    }
+
+    var readinessConfidenceText: String {
+        switch readinessSignals.count {
+        case 3:
+            return "High confidence · 3 of 3 recovery signals"
+        case 2:
+            return "Moderate confidence · 2 of 3 recovery signals"
+        default:
+            return "Not scored · \(readinessSignals.count) of 3 recovery signals"
+        }
+    }
+
+    var readinessExplanation: String {
+        let signals = readinessSignals
+        guard !signals.isEmpty else {
+            return "The score needs at least two current signals with personal baselines. Baselines use your prior 14 days of sleep and 28 days of heart data."
+        }
+
+        let comparisons = signals.map(\.comparison).joined(separator: " · ")
+        let prefix = signals.count >= 2 ? "Compared with your personal baselines" : "One usable comparison so far"
+        return "\(prefix): \(comparisons)."
     }
 
     var lastUpdatedText: String {
@@ -200,12 +249,30 @@ final class HealthKitManager: ObservableObject {
             lastUpdated = Date()
         }
 
-        async let stepsValue = quantitySum(.stepCount, unit: .count(), start: Calendar.current.startOfDay(for: Date()))
-        async let energyValue = quantitySum(.activeEnergyBurned, unit: .kilocalorie(), start: Calendar.current.startOfDay(for: Date()))
+        let now = Date()
+        let startOfToday = Calendar.current.startOfDay(for: now)
+        let baselineStart = Calendar.current.date(byAdding: .day, value: -28, to: startOfToday) ?? startOfToday
+        let recentSignalStart = Calendar.current.date(byAdding: .day, value: -3, to: now)
+
+        async let stepsValue = quantitySum(.stepCount, unit: .count(), start: startOfToday)
+        async let energyValue = quantitySum(.activeEnergyBurned, unit: .kilocalorie(), start: startOfToday)
         async let sleepValue = sleepSinceYesterday()
-        async let restingHeartRateValue = latestQuantity(.restingHeartRate, unit: HKUnit.count().unitDivided(by: .minute()))
-        async let hrvValue = latestQuantity(.heartRateVariabilitySDNN, unit: .secondUnit(with: .milli))
+        async let restingHeartRateValue = latestQuantity(.restingHeartRate, unit: HKUnit.count().unitDivided(by: .minute()), start: recentSignalStart)
+        async let hrvValue = latestQuantity(.heartRateVariabilitySDNN, unit: .secondUnit(with: .milli), start: recentSignalStart)
         async let weightValue = latestQuantity(.bodyMass, unit: .pound())
+        async let sleepBaselineValue = averageSleep(days: 14, endingAt: startOfToday)
+        async let restingHeartRateBaselineValue = quantityAverage(
+            .restingHeartRate,
+            unit: HKUnit.count().unitDivided(by: .minute()),
+            start: baselineStart,
+            end: startOfToday
+        )
+        async let hrvBaselineValue = quantityAverage(
+            .heartRateVariabilitySDNN,
+            unit: .secondUnit(with: .milli),
+            start: baselineStart,
+            end: startOfToday
+        )
 
         steps = await stepsValue
         activeEnergy = await energyValue
@@ -213,6 +280,9 @@ final class HealthKitManager: ObservableObject {
         restingHeartRate = await restingHeartRateValue
         hrv = await hrvValue
         weight = await weightValue
+        sleepBaseline = await sleepBaselineValue
+        restingHeartRateBaseline = await restingHeartRateBaselineValue
+        hrvBaseline = await hrvBaselineValue
     }
 
     private var healthTypes: Set<HKObjectType> {
@@ -271,14 +341,34 @@ final class HealthKitManager: ObservableObject {
         }
     }
 
-    private func latestQuantity(_ identifier: HKQuantityTypeIdentifier, unit: HKUnit) async -> Double? {
+    private func latestQuantity(_ identifier: HKQuantityTypeIdentifier, unit: HKUnit, start: Date? = nil) async -> Double? {
         guard let type = HKObjectType.quantityType(forIdentifier: identifier) else { return nil }
         let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
+        let predicate = start.map {
+            HKQuery.predicateForSamples(withStart: $0, end: Date(), options: .strictStartDate)
+        }
 
         return await withCheckedContinuation { continuation in
-            let query = HKSampleQuery(sampleType: type, predicate: nil, limit: 1, sortDescriptors: [sort]) { _, samples, _ in
+            let query = HKSampleQuery(sampleType: type, predicate: predicate, limit: 1, sortDescriptors: [sort]) { _, samples, _ in
                 let sample = samples?.first as? HKQuantitySample
                 continuation.resume(returning: sample?.quantity.doubleValue(for: unit))
+            }
+            store.execute(query)
+        }
+    }
+
+    private func quantityAverage(
+        _ identifier: HKQuantityTypeIdentifier,
+        unit: HKUnit,
+        start: Date,
+        end: Date
+    ) async -> Double? {
+        guard let type = HKObjectType.quantityType(forIdentifier: identifier) else { return nil }
+        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+
+        return await withCheckedContinuation { continuation in
+            let query = HKStatisticsQuery(quantityType: type, quantitySamplePredicate: predicate, options: .discreteAverage) { _, stats, _ in
+                continuation.resume(returning: stats?.averageQuantity()?.doubleValue(for: unit))
             }
             store.execute(query)
         }
@@ -291,19 +381,70 @@ final class HealthKitManager: ObservableObject {
 
         return await withCheckedContinuation { continuation in
             let query = HKSampleQuery(sampleType: type, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, samples, _ in
-                let total = (samples as? [HKCategorySample])?
-                    .filter { sample in
-                        sample.value == HKCategoryValueSleepAnalysis.asleepUnspecified.rawValue ||
-                        sample.value == HKCategoryValueSleepAnalysis.asleepCore.rawValue ||
-                        sample.value == HKCategoryValueSleepAnalysis.asleepDeep.rawValue ||
-                        sample.value == HKCategoryValueSleepAnalysis.asleepREM.rawValue
-                    }
-                    .reduce(0) { $0 + $1.endDate.timeIntervalSince($1.startDate) } ?? 0
+                let asleepSamples = (samples as? [HKCategorySample])?.filter(isAsleepSample) ?? []
+                let total = mergedSleepHours(asleepSamples)
 
-                continuation.resume(returning: total > 0 ? total / 3600 : nil)
+                continuation.resume(returning: total > 0 ? total : nil)
             }
             store.execute(query)
         }
+    }
+
+    private func averageSleep(days: Int, endingAt end: Date) async -> Double? {
+        guard let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else { return nil }
+        let start = Calendar.current.date(byAdding: .day, value: -days, to: end) ?? end
+        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+
+        return await withCheckedContinuation { continuation in
+            let query = HKSampleQuery(sampleType: type, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, samples, _ in
+                let asleepSamples = (samples as? [HKCategorySample])?.filter(isAsleepSample) ?? []
+                let samplesByNight = Dictionary(grouping: asleepSamples) {
+                    Calendar.current.startOfDay(for: $0.endDate)
+                }
+                let nightlyHours = samplesByNight.values.map { mergedSleepHours($0) }.filter { $0 > 0 }
+                let average = nightlyHours.isEmpty ? nil : nightlyHours.reduce(0, +) / Double(nightlyHours.count)
+                continuation.resume(returning: average)
+            }
+            store.execute(query)
+        }
+    }
+
+    private var readinessSignals: [ReadinessSignal] {
+        var signals: [ReadinessSignal] = []
+
+        if let sleepHours, let sleepBaseline, sleepBaseline > 0 {
+            signals.append(
+                ReadinessSignal(
+                    comparison: String(format: "sleep %.1f vs %.1f hr", sleepHours, sleepBaseline),
+                    normalizedDifference: normalizedDifference(sleepHours - sleepBaseline, scale: sleepBaseline * 0.2)
+                )
+            )
+        }
+
+        if let restingHeartRate, let restingHeartRateBaseline, restingHeartRateBaseline > 0 {
+            signals.append(
+                ReadinessSignal(
+                    comparison: String(format: "resting HR %.0f vs %.0f bpm", restingHeartRate, restingHeartRateBaseline),
+                    normalizedDifference: normalizedDifference(restingHeartRateBaseline - restingHeartRate, scale: restingHeartRateBaseline * 0.12)
+                )
+            )
+        }
+
+        if let hrv, let hrvBaseline, hrvBaseline > 0 {
+            signals.append(
+                ReadinessSignal(
+                    comparison: String(format: "HRV %.0f vs %.0f ms", hrv, hrvBaseline),
+                    normalizedDifference: normalizedDifference(hrv - hrvBaseline, scale: hrvBaseline * 0.25)
+                )
+            )
+        }
+
+        return signals
+    }
+
+    private func normalizedDifference(_ difference: Double, scale: Double) -> Double {
+        guard scale > 0 else { return 0 }
+        return min(max(difference / scale, -1), 1)
     }
 
     private func formatNumber(_ value: Double?, fallback: String) -> String {
