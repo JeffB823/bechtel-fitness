@@ -185,10 +185,6 @@ struct WorkoutWebView: View {
                 backgroundLayer
                     .ignoresSafeArea()
 
-                WorkoutBrowser(model: browser)
-                    .opacity(0)
-                    .allowsHitTesting(false)
-
                 if !showingLiveWorkout {
                     TabView(selection: $selectedTab) {
                         tabContent(for: .home)
@@ -381,7 +377,6 @@ struct WorkoutWebView: View {
         }
         if let workoutSection = section.workoutSection {
             browser.navigate(to: workoutSection)
-            browser.requestSnapshot()
         }
     }
 
@@ -392,7 +387,6 @@ struct WorkoutWebView: View {
         }
         browser.navigate(to: .today)
         browser.setNativeLiveMode(true)
-        browser.requestSnapshot()
         showingLiveWorkout = true
     }
 
@@ -421,7 +415,6 @@ struct WorkoutWebView: View {
         browser.restoreNativeWorkoutDraftContext()
         browser.navigate(to: .today)
         browser.setNativeLiveMode(true)
-        browser.requestSnapshot()
         showingLiveWorkout = true
     }
 
@@ -429,7 +422,6 @@ struct WorkoutWebView: View {
         showingLiveWorkout = false
         browser.setNativeLiveMode(false)
         browser.refreshActiveWorkoutDraftStatus()
-        browser.requestSnapshot()
     }
 
     private var loadingOverlay: some View {
@@ -504,8 +496,6 @@ final class WorkoutBrowserModel: ObservableObject {
     }
 
     weak var webView: WKWebView?
-    private var pendingScreen: WorkoutSection?
-    private var pendingProgramProgress: (phaseID: Int, phaseWeek: Int, dayIndex: Int?)?
     private var nativeLiveModeEnabled = false
     private var nativeLivePhaseID: Int?
     private var nativeLiveDayIndex: Int?
@@ -521,16 +511,36 @@ final class WorkoutBrowserModel: ObservableObject {
         try? fileManager.createDirectory(at: folderURL, withIntermediateDirectories: true)
         cacheURL = folderURL.appendingPathComponent("last-snapshot.json")
 
-        snapshot = NativeProgramStore.bundledSnapshot()
-
         let size = (try? fileManager.attributesOfItem(atPath: cacheURL.path)[.size] as? NSNumber)?.intValue ?? 0
-        guard size > 0, size <= 200_000 else { return }
-        guard let data = try? Data(contentsOf: cacheURL),
-              let cachedSnapshot = try? JSONDecoder().decode(WorkoutEngineSnapshot.self, from: data)
-        else {
-            return
+        let cachedSnapshot: WorkoutEngineSnapshot?
+        if size > 0,
+           size <= 200_000,
+           let data = try? Data(contentsOf: cacheURL) {
+            cachedSnapshot = try? JSONDecoder().decode(WorkoutEngineSnapshot.self, from: data)
+        } else {
+            cachedSnapshot = nil
         }
-        snapshot = cachedSnapshot
+
+        var localSnapshot = NativeProgramStore.bundledSnapshot() ?? cachedSnapshot
+        if var hydratedSnapshot = localSnapshot {
+            hydratedSnapshot.settings = Self.storedValue(for: "bf5_s", as: WorkoutEngineSettings.self)
+                ?? cachedSnapshot?.settings
+                ?? hydratedSnapshot.settings
+            hydratedSnapshot.logs = Self.storedValue(for: "bf5_l", as: [String: [WorkoutLoggedSession]].self)
+                ?? cachedSnapshot?.logs
+                ?? hydratedSnapshot.logs
+            hydratedSnapshot.crossfitWeek = Self.storedValue(for: "bf5_cf_week", as: CrossfitWeek.self)
+                ?? cachedSnapshot?.crossfitWeek
+                ?? hydratedSnapshot.crossfitWeek
+            hydratedSnapshot.crossfitLogs = Self.storedValue(for: "bf5_cf_logs", as: [String: CrossfitDayLog].self)
+                ?? cachedSnapshot?.crossfitLogs
+                ?? hydratedSnapshot.crossfitLogs
+            localSnapshot = hydratedSnapshot
+        }
+
+        snapshot = localSnapshot
+        hasLoadedContent = localSnapshot != nil
+        errorMessage = localSnapshot == nil ? "The bundled training program could not be loaded." : nil
     }
 
     func goBack() {
@@ -542,13 +552,19 @@ final class WorkoutBrowserModel: ObservableObject {
     }
 
     func reload() {
-        errorMessage = nil
-
-        if let webView, webView.url != nil {
-            webView.reload()
-        } else {
-            webView?.load(URLRequest(url: homeURL))
+        guard var refreshedSnapshot = NativeProgramStore.bundledSnapshot() else {
+            errorMessage = "The bundled training program could not be loaded."
+            return
         }
+
+        refreshedSnapshot.settings = Self.storedValue(for: "bf5_s", as: WorkoutEngineSettings.self) ?? refreshedSnapshot.settings
+        refreshedSnapshot.logs = Self.storedValue(for: "bf5_l", as: [String: [WorkoutLoggedSession]].self) ?? refreshedSnapshot.logs
+        refreshedSnapshot.crossfitWeek = Self.storedValue(for: "bf5_cf_week", as: CrossfitWeek.self) ?? refreshedSnapshot.crossfitWeek
+        refreshedSnapshot.crossfitLogs = Self.storedValue(for: "bf5_cf_logs", as: [String: CrossfitDayLog].self) ?? refreshedSnapshot.crossfitLogs
+
+        snapshot = refreshedSnapshot
+        hasLoadedContent = true
+        errorMessage = nil
     }
 
     func openInSafari() {
@@ -566,31 +582,21 @@ final class WorkoutBrowserModel: ObservableObject {
 
     func navigate(to screen: WorkoutSection) {
         activeScreen = screen
-        pendingScreen = screen
-        guard let webView else { return }
-        evaluateNavigation(on: webView, to: screen)
+        persistStorageValue(screen.rawValue, key: "bf5_sc")
     }
 
     func syncActiveScreen(_ screen: WorkoutSection) {
         activeScreen = screen
-        if pendingScreen == screen {
-            pendingScreen = nil
-        }
     }
 
-    func applyPendingNavigationIfNeeded() {
-        guard let pendingScreen, let webView else { return }
-        evaluateNavigation(on: webView, to: pendingScreen)
-    }
+    func applyPendingNavigationIfNeeded() {}
 
     func updateNavigationState(from webView: WKWebView) {
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
     }
 
-    func requestSnapshot() {
-        webView?.evaluateJavaScript("window.__bfSendSnapshot && window.__bfSendSnapshot();")
-    }
+    func requestSnapshot() {}
 
     func setNativeLiveMode(_ enabled: Bool) {
         nativeLiveModeEnabled = enabled
@@ -601,7 +607,6 @@ final class WorkoutBrowserModel: ObservableObject {
             nativeLivePhaseID = nil
             nativeLiveDayIndex = nil
         }
-        applyNativePresentationMode()
     }
 
     func receiveWebSnapshot(_ incomingSnapshot: WorkoutEngineSnapshot) {
@@ -639,7 +644,6 @@ final class WorkoutBrowserModel: ObservableObject {
     func discardNativeWorkoutDraft() {
         WorkoutNativeStorage.save(key: "bf5_active_workout", value: nil)
         hasActiveWorkoutDraft = false
-        webView?.evaluateJavaScript("localStorage.removeItem('bf5_active_workout');")
     }
 
     func receiveWebStorageValue(key: String, value: String?) {
@@ -669,22 +673,42 @@ final class WorkoutBrowserModel: ObservableObject {
     }
 
     func applyNativePresentationMode() {
-        let flag = nativeLiveModeEnabled ? "true" : "false"
-        webView?.evaluateJavaScript("window.__bfNativeSetLiveMode && window.__bfNativeSetLiveMode(\(flag));")
     }
 
     func updateProgramProgress(phaseID: Int, phaseWeek: Int, dayIndex: Int? = nil) {
         let boundedWeek = min(max(phaseWeek, 1), 9)
         let resolvedPhaseID = snapshot?.phases.first(where: { $0.id == phaseID })?.id ?? snapshot?.phases.first?.id ?? phaseID
-        pendingProgramProgress = (resolvedPhaseID, boundedWeek, dayIndex)
         applyOptimisticProgramProgress(phaseID: resolvedPhaseID, phaseWeek: boundedWeek, dayIndex: dayIndex)
-        applyPendingProgramProgressUpdate()
     }
 
     func updateCrossfitLog(day: String, patch: [String: Any]) {
-        guard let dayLiteral = jsonLiteral(day), let patchLiteral = jsonLiteral(patch) else { return }
-        let script = "window.__bfNativeUpdateCrossfitLog && window.__bfNativeUpdateCrossfitLog(\(dayLiteral), \(patchLiteral));"
-        webView?.evaluateJavaScript(script)
+        guard var updatedSnapshot = snapshot else { return }
+
+        var logs = updatedSnapshot.crossfitLogs ?? [:]
+        var log = logs[day] ?? CrossfitDayLog(
+            done: nil,
+            completedOn: nil,
+            score: nil,
+            notes: nil
+        )
+
+        if let done = patch["done"] as? Bool {
+            log.done = done
+        }
+        if let completedOn = patch["completedOn"] as? String {
+            log.completedOn = completedOn.isEmpty ? nil : completedOn
+        }
+        if let score = patch["score"] as? String {
+            log.score = score.isEmpty ? nil : score
+        }
+        if let notes = patch["notes"] as? String {
+            log.notes = notes.isEmpty ? nil : notes
+        }
+
+        logs[day] = log
+        updatedSnapshot.crossfitLogs = logs
+        snapshot = updatedSnapshot
+        persistStorageValue(logs, key: "bf5_cf_logs")
     }
 
     func setCrossfitDone(day: String, isDone: Bool) {
@@ -698,7 +722,18 @@ final class WorkoutBrowserModel: ObservableObject {
     }
 
     func resetCrossfitWeek() {
-        webView?.evaluateJavaScript("window.__bfNativeResetCrossfitWeek && window.__bfNativeResetCrossfitWeek();")
+        guard var updatedSnapshot = snapshot else { return }
+
+        updatedSnapshot.crossfitWeek = NativeProgramStore.bundledSnapshot()?.crossfitWeek
+        updatedSnapshot.crossfitLogs = [:]
+        snapshot = updatedSnapshot
+
+        if let crossfitWeek = updatedSnapshot.crossfitWeek {
+            persistStorageValue(crossfitWeek, key: "bf5_cf_week")
+        } else {
+            WorkoutNativeStorage.save(key: "bf5_cf_week", value: nil)
+        }
+        persistStorageValue([String: CrossfitDayLog](), key: "bf5_cf_logs")
     }
 
     func saveNativeWorkoutSession(_ session: WorkoutLoggedSession) {
@@ -720,8 +755,6 @@ final class WorkoutBrowserModel: ObservableObject {
         persistStorageValue(updatedSnapshot.settings, key: "bf5_s")
         WorkoutNativeStorage.save(key: "bf5_active_workout", value: nil)
         refreshActiveWorkoutDraftStatus()
-
-        syncNativeWorkoutSessionToWebStorage(logs: updatedSnapshot.logs, settings: updatedSnapshot.settings)
     }
 
     private func evaluateNavigation(on webView: WKWebView, to screen: WorkoutSection) {
@@ -730,22 +763,6 @@ final class WorkoutBrowserModel: ObservableObject {
     }
 
     func applyPendingProgramProgressUpdate() {
-        guard let pendingProgramProgress, let webView else { return }
-        let dayIndexArgument = pendingProgramProgress.dayIndex.map(String.init) ?? "null"
-        let script = """
-        (window.__bfNativeUpdateProgramProgress ? window.__bfNativeUpdateProgramProgress(\(pendingProgramProgress.phaseID), \(pendingProgramProgress.phaseWeek), \(dayIndexArgument)) : false);
-        """
-        webView.evaluateJavaScript(script) { result, _ in
-            guard (result as? Bool) == true else { return }
-            DispatchQueue.main.async {
-                if self.pendingProgramProgress?.phaseID == pendingProgramProgress.phaseID,
-                   self.pendingProgramProgress?.phaseWeek == pendingProgramProgress.phaseWeek,
-                   self.pendingProgramProgress?.dayIndex == pendingProgramProgress.dayIndex {
-                    self.pendingProgramProgress = nil
-                    webView.reload()
-                }
-            }
-        }
     }
 
     private func applyOptimisticProgramProgress(phaseID: Int, phaseWeek: Int, dayIndex: Int? = nil) {
@@ -781,6 +798,15 @@ final class WorkoutBrowserModel: ObservableObject {
             return
         }
         WorkoutNativeStorage.save(key: key, value: encoded)
+    }
+
+    private static func storedValue<T: Decodable>(for key: String, as type: T.Type) -> T? {
+        guard let rawValue = WorkoutNativeStorage.value(for: key),
+              let data = rawValue.data(using: .utf8)
+        else {
+            return nil
+        }
+        return try? JSONDecoder().decode(type, from: data)
     }
 
     private func syncNativeWorkoutSessionToWebStorage(logs: [String: [WorkoutLoggedSession]], settings: WorkoutEngineSettings) {

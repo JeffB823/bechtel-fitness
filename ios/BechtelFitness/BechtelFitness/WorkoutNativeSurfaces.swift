@@ -2101,6 +2101,50 @@ struct ProgramDayCard: View {
     }
 }
 
+private enum NativeHealthExportState: Equatable {
+    case idle
+    case saving
+    case saved
+    case failed
+
+    var message: String {
+        switch self {
+        case .idle:
+            "Ready to save to Apple Health"
+        case .saving:
+            "Saving workout to Apple Health…"
+        case .saved:
+            "Saved to Apple Health"
+        case .failed:
+            "Apple Health save failed"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .idle:
+            "heart"
+        case .saving:
+            "arrow.triangle.2.circlepath"
+        case .saved:
+            "heart.fill"
+        case .failed:
+            "exclamationmark.triangle.fill"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .idle, .saving:
+            .white.opacity(0.72)
+        case .saved:
+            .green
+        case .failed:
+            .orange
+        }
+    }
+}
+
 struct NativeLiveWorkoutView: View {
     let snapshot: WorkoutEngineSnapshot
     let onClose: () -> Void
@@ -2108,6 +2152,7 @@ struct NativeLiveWorkoutView: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var liveActivity = WorkoutLiveActivityManager()
+    @StateObject private var healthKit = HealthKitManager()
     @State private var startedAt = Date()
     @State private var workingLogs: [String: [NativeWorkoutSetLog]] = [:]
     @State private var warmupLogs: [String: Set<Int>] = [:]
@@ -2122,6 +2167,7 @@ struct NativeLiveWorkoutView: View {
     @State private var remainingRest = 0
     @State private var sessionNote = ""
     @State private var finishedSummary: NativeWorkoutFinishedSummary?
+    @State private var healthExportState: NativeHealthExportState = .idle
 
     private var workout: WorkoutDay? {
         snapshot.currentDay
@@ -2763,6 +2809,21 @@ struct NativeLiveWorkoutView: View {
                     .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
             }
 
+            Label(healthExportState.message, systemImage: healthExportState.systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(healthExportState.color)
+
+            if healthExportState == .failed {
+                Button {
+                    exportToHealth(summary.session)
+                } label: {
+                    Label("Retry Apple Health", systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                }
+                .buttonStyle(.bordered)
+                .tint(.white)
+            }
+
             Button {
                 liveActivity.end()
                 onFinish(summary.session)
@@ -2774,6 +2835,7 @@ struct NativeLiveWorkoutView: View {
             .buttonStyle(.borderedProminent)
             .tint(AppTheme.gold)
             .foregroundStyle(AppTheme.navy)
+            .disabled(healthExportState == .saving)
         }
         .padding(24)
     }
@@ -3403,8 +3465,9 @@ struct NativeLiveWorkoutView: View {
         cancelRestCompleteNotification()
         liveActivity.end()
         WatchConnectivityManager.shared.sendWorkoutEnded()
-        let duration = Date().timeIntervalSince(startedAt)
-        let completedAt = ISO8601DateFormatter().string(from: Date())
+        let endedAt = Date()
+        let duration = endedAt.timeIntervalSince(startedAt)
+        let completedAt = ISO8601DateFormatter().string(from: endedAt)
         let loggedExercises = workout.exercises.map { exercise in
             WorkoutLoggedExercise(
                 name: exercise.name,
@@ -3450,6 +3513,19 @@ struct NativeLiveWorkoutView: View {
             prs: prs,
             nextWorkoutLabel: nextWorkout
         )
+        exportToHealth(session, endedAt: endedAt)
+    }
+
+    private func exportToHealth(_ session: WorkoutLoggedSession, endedAt: Date = Date()) {
+        healthExportState = .saving
+        Task {
+            do {
+                try await healthKit.exportWorkout(session, startedAt: startedAt, endedAt: endedAt)
+                healthExportState = .saved
+            } catch {
+                healthExportState = .failed
+            }
+        }
     }
 
     private func closeWorkout() {

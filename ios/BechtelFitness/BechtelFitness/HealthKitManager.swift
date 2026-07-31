@@ -134,18 +134,47 @@ final class HealthKitManager: ObservableObject {
     }
 
     func exportWorkout(_ session: WorkoutSession) async throws {
+        try await exportStrengthWorkout(
+            name: session.name,
+            startedAt: session.startedAt,
+            endedAt: session.endedAt ?? Date(),
+            totalVolume: session.totalVolume,
+            completedSets: session.completedSetCount
+        )
+        session.healthKitExportedAt = Date()
+    }
+
+    func exportWorkout(_ session: WorkoutLoggedSession, startedAt: Date, endedAt: Date = Date()) async throws {
+        let completedSets = session.exercises.reduce(0) { total, exercise in
+            total + exercise.sets.filter { $0.skipped != true }.count
+        }
+
+        try await exportStrengthWorkout(
+            name: session.dayName ?? "Strength Workout",
+            startedAt: startedAt,
+            endedAt: endedAt,
+            totalVolume: session.totalVolume,
+            completedSets: completedSets
+        )
+    }
+
+    private func exportStrengthWorkout(
+        name: String,
+        startedAt start: Date,
+        endedAt end: Date,
+        totalVolume: Double,
+        completedSets: Int
+    ) async throws {
         guard HKHealthStore.isHealthDataAvailable() else { return }
         try await store.requestAuthorization(toShare: shareTypes, read: healthTypes)
 
-        let start = session.startedAt
-        let end = session.endedAt ?? Date()
         let minutes = max(end.timeIntervalSince(start) / 60, 1)
         let estimatedCalories = max(45, minutes * 5.5)
         let energy = HKQuantity(unit: .kilocalorie(), doubleValue: estimatedCalories)
         let metadata: [String: Any] = [
-            "BechtelFitnessTotalVolumeLbs": session.totalVolume,
-            "BechtelFitnessCompletedSets": session.completedSetCount,
-            "BechtelFitnessWorkoutName": session.name
+            "BechtelFitnessTotalVolumeLbs": totalVolume,
+            "BechtelFitnessCompletedSets": completedSets,
+            "BechtelFitnessWorkoutName": name
         ]
 
         let configuration = HKWorkoutConfiguration()
@@ -162,7 +191,6 @@ final class HealthKitManager: ObservableObject {
         try await builder.addMetadata(metadata)
         try await builder.endCollection(at: end)
         _ = try await finishWorkout(using: builder)
-        session.healthKitExportedAt = Date()
     }
 
     func refresh() async {
