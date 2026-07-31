@@ -1,6 +1,147 @@
 import SwiftUI
 import WebKit
 
+private struct WorkoutHistoryArchive: Codable {
+    let schemaVersion: Int
+    let exportedAt: String
+    let logs: [String: [WorkoutLoggedSession]]
+}
+
+private struct WorkoutHistoryLoadResult {
+    let logs: [String: [WorkoutLoggedSession]]
+    let recoveredFromBackup: Bool
+}
+
+private enum WorkoutHistoryStoreError: LocalizedError {
+    case invalidArchive
+    case oversizedArchive
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidArchive:
+            "The workout history file could not be decoded."
+        case .oversizedArchive:
+            "The workout history file is larger than expected."
+        }
+    }
+}
+
+private final class WorkoutHistoryStore {
+    private let fileManager: FileManager
+    private let folderURL: URL
+    private let historyURL: URL
+    private let backupURL: URL
+    private let exportURL: URL
+    private let maximumArchiveSize = 20_000_000
+
+    init(fileManager: FileManager, folderURL: URL) {
+        self.fileManager = fileManager
+        self.folderURL = folderURL
+        historyURL = folderURL.appendingPathComponent("workout-history.json")
+        backupURL = folderURL.appendingPathComponent("workout-history.backup.json")
+        exportURL = folderURL.appendingPathComponent("Bechtel-Fitness-Workout-History.json")
+    }
+
+    func load() throws -> WorkoutHistoryLoadResult? {
+        guard fileManager.fileExists(atPath: historyURL.path) else {
+            guard fileManager.fileExists(atPath: backupURL.path) else { return nil }
+            let backup = try decodeArchive(at: backupURL)
+            try encodedArchive(for: backup.logs).write(
+                to: historyURL,
+                options: [.atomic, .completeFileProtectionUnlessOpen]
+            )
+            return WorkoutHistoryLoadResult(logs: backup.logs, recoveredFromBackup: true)
+        }
+
+        do {
+            let archive = try decodeArchive(at: historyURL)
+            if !fileManager.fileExists(atPath: backupURL.path) {
+                try encodedArchive(for: archive.logs).write(
+                    to: backupURL,
+                    options: [.atomic, .completeFileProtectionUnlessOpen]
+                )
+            }
+            return WorkoutHistoryLoadResult(logs: archive.logs, recoveredFromBackup: false)
+        } catch {
+            guard fileManager.fileExists(atPath: backupURL.path) else { throw error }
+            let backup = try decodeArchive(at: backupURL)
+            try encodedArchive(for: backup.logs).write(
+                to: historyURL,
+                options: [.atomic, .completeFileProtectionUnlessOpen]
+            )
+            return WorkoutHistoryLoadResult(logs: backup.logs, recoveredFromBackup: true)
+        }
+    }
+
+    func save(_ logs: [String: [WorkoutLoggedSession]]) throws {
+        try fileManager.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        let data = try encodedArchive(for: logs)
+        var savedPreviousArchive = false
+
+        if fileManager.fileExists(atPath: historyURL.path),
+           let currentData = try? Data(contentsOf: historyURL),
+           let currentArchive = try? JSONDecoder().decode(WorkoutHistoryArchive.self, from: currentData),
+           currentArchive.schemaVersion == 1 {
+            try currentData.write(
+                to: backupURL,
+                options: [.atomic, .completeFileProtectionUnlessOpen]
+            )
+            savedPreviousArchive = true
+        }
+
+        try data.write(
+            to: historyURL,
+            options: [.atomic, .completeFileProtectionUnlessOpen]
+        )
+        if !savedPreviousArchive {
+            try data.write(
+                to: backupURL,
+                options: [.atomic, .completeFileProtectionUnlessOpen]
+            )
+        }
+    }
+
+    func prepareExport(_ logs: [String: [WorkoutLoggedSession]]) throws -> URL {
+        let data = try encodedArchive(for: logs)
+        try data.write(
+            to: exportURL,
+            options: [.atomic, .completeFileProtectionUnlessOpen]
+        )
+        return exportURL
+    }
+
+    private func decodeArchive(at url: URL) throws -> WorkoutHistoryArchive {
+        let data = try Data(contentsOf: url)
+        guard data.count <= maximumArchiveSize else {
+            throw WorkoutHistoryStoreError.oversizedArchive
+        }
+        guard let archive = try? JSONDecoder().decode(WorkoutHistoryArchive.self, from: data),
+              archive.schemaVersion == 1
+        else {
+            throw WorkoutHistoryStoreError.invalidArchive
+        }
+        return archive
+    }
+
+    private func encodedArchive(for logs: [String: [WorkoutLoggedSession]]) throws -> Data {
+        let archive = WorkoutHistoryArchive(
+            schemaVersion: 1,
+            exportedAt: ISO8601DateFormatter().string(from: Date()),
+            logs: logs
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(archive)
+        guard data.count <= maximumArchiveSize else {
+            throw WorkoutHistoryStoreError.oversizedArchive
+        }
+        guard (try? JSONDecoder().decode(WorkoutHistoryArchive.self, from: data)) != nil else {
+            throw WorkoutHistoryStoreError.invalidArchive
+        }
+        return data
+    }
+}
+
 enum WorkoutNativeStorage {
     private static let trackedKeys = [
         "bf5_s",
@@ -214,8 +355,9 @@ struct WorkoutWebView: View {
                         snapshot: snapshot,
                         onClose: closeLiveWorkout,
                         onFinish: { session in
-                            browser.saveNativeWorkoutSession(session)
-                            closeLiveWorkout()
+                            if browser.saveNativeWorkoutSession(session) {
+                                closeLiveWorkout()
+                            }
                         }
                     )
                     .transition(.opacity)
@@ -267,6 +409,23 @@ struct WorkoutWebView: View {
             }
             .onChange(of: selectedTab) { _, section in
                 syncSelectedTab(section)
+            }
+            .alert(
+                "Workout History Needs Attention",
+                isPresented: Binding(
+                    get: { browser.historySaveError != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            browser.clearHistorySaveError()
+                        }
+                    }
+                )
+            ) {
+                Button("OK") {
+                    browser.clearHistorySaveError()
+                }
+            } message: {
+                Text(browser.historySaveError ?? "Try saving the workout again.")
             }
         }
     }
@@ -327,6 +486,8 @@ struct WorkoutWebView: View {
             if let snapshot = browser.snapshot {
                 NativeProgressView(
                     snapshot: snapshot,
+                    historyExportURL: browser.historyExportURL,
+                    historyNotice: browser.historyNotice,
                     onOpenWorkout: { select(.today) }
                 )
             } else {
@@ -471,12 +632,16 @@ struct WorkoutWebView: View {
 final class WorkoutBrowserModel: ObservableObject {
     let homeURL = URL(string: "https://jeffb823.github.io/bechtel-fitness/")!
     private let cacheURL: URL
+    private let historyStore: WorkoutHistoryStore
 
     @Published var isLoading = false
     @Published var hasLoadedContent = false
     @Published var canGoBack = false
     @Published var canGoForward = false
     @Published var errorMessage: String?
+    @Published private(set) var historyExportURL: URL?
+    @Published private(set) var historyNotice: String?
+    @Published private(set) var historySaveError: String?
     @Published var activeScreen: WorkoutSection = WorkoutNativeStorage.activeScreen()
     @Published private(set) var hasActiveWorkoutDraft = WorkoutNativeStorage.value(for: "bf5_active_workout") != nil
     @Published var snapshot: WorkoutEngineSnapshot? {
@@ -500,6 +665,18 @@ final class WorkoutBrowserModel: ObservableObject {
         let folderURL = supportURL.appendingPathComponent("BechtelFitness", isDirectory: true)
         try? fileManager.createDirectory(at: folderURL, withIntermediateDirectories: true)
         cacheURL = folderURL.appendingPathComponent("last-snapshot.json")
+        let durableStore = WorkoutHistoryStore(fileManager: fileManager, folderURL: folderURL)
+        historyStore = durableStore
+
+        let durableHistory: WorkoutHistoryLoadResult?
+        let startupHistoryError: String?
+        do {
+            durableHistory = try durableStore.load()
+            startupHistoryError = nil
+        } catch {
+            durableHistory = nil
+            startupHistoryError = "Your protected history file could not be opened. Legacy workout data was left unchanged, and no file was overwritten."
+        }
 
         let size = (try? fileManager.attributesOfItem(atPath: cacheURL.path)[.size] as? NSNumber)?.intValue ?? 0
         let cachedSnapshot: WorkoutEngineSnapshot?
@@ -513,12 +690,13 @@ final class WorkoutBrowserModel: ObservableObject {
 
         var localSnapshot = NativeProgramStore.bundledSnapshot() ?? cachedSnapshot
         if var hydratedSnapshot = localSnapshot {
+            let legacyLogs = Self.storedValue(for: "bf5_l", as: [String: [WorkoutLoggedSession]].self)
+                ?? cachedSnapshot?.logs
+                ?? hydratedSnapshot.logs
             hydratedSnapshot.settings = Self.storedValue(for: "bf5_s", as: WorkoutEngineSettings.self)
                 ?? cachedSnapshot?.settings
                 ?? hydratedSnapshot.settings
-            hydratedSnapshot.logs = Self.storedValue(for: "bf5_l", as: [String: [WorkoutLoggedSession]].self)
-                ?? cachedSnapshot?.logs
-                ?? hydratedSnapshot.logs
+            hydratedSnapshot.logs = durableHistory?.logs ?? legacyLogs
             hydratedSnapshot.crossfitWeek = Self.storedValue(for: "bf5_cf_week", as: CrossfitWeek.self)
                 ?? cachedSnapshot?.crossfitWeek
                 ?? hydratedSnapshot.crossfitWeek
@@ -531,6 +709,23 @@ final class WorkoutBrowserModel: ObservableObject {
         snapshot = localSnapshot
         hasLoadedContent = localSnapshot != nil
         errorMessage = localSnapshot == nil ? "The bundled training program could not be loaded." : nil
+        historySaveError = startupHistoryError
+
+        if durableHistory?.recoveredFromBackup == true {
+            historyNotice = "Workout history was restored from the most recent backup."
+        }
+
+        if let logs = localSnapshot?.logs {
+            do {
+                if durableHistory == nil && startupHistoryError == nil {
+                    try durableStore.save(logs)
+                    historyNotice = logs.isEmpty ? nil : "Existing workout history was moved into protected local storage."
+                }
+                historyExportURL = try durableStore.prepareExport(logs)
+            } catch {
+                historySaveError = "Workout history protection could not be initialized: \(error.localizedDescription)"
+            }
+        }
     }
 
     func goBack() {
@@ -548,7 +743,9 @@ final class WorkoutBrowserModel: ObservableObject {
         }
 
         refreshedSnapshot.settings = Self.storedValue(for: "bf5_s", as: WorkoutEngineSettings.self) ?? refreshedSnapshot.settings
-        refreshedSnapshot.logs = Self.storedValue(for: "bf5_l", as: [String: [WorkoutLoggedSession]].self) ?? refreshedSnapshot.logs
+        refreshedSnapshot.logs = (try? historyStore.load())?.logs
+            ?? Self.storedValue(for: "bf5_l", as: [String: [WorkoutLoggedSession]].self)
+            ?? refreshedSnapshot.logs
         refreshedSnapshot.crossfitWeek = Self.storedValue(for: "bf5_cf_week", as: CrossfitWeek.self) ?? refreshedSnapshot.crossfitWeek
         refreshedSnapshot.crossfitLogs = Self.storedValue(for: "bf5_cf_logs", as: [String: CrossfitDayLog].self) ?? refreshedSnapshot.crossfitLogs
 
@@ -726,25 +923,50 @@ final class WorkoutBrowserModel: ObservableObject {
         persistStorageValue([String: CrossfitDayLog](), key: "bf5_cf_logs")
     }
 
-    func saveNativeWorkoutSession(_ session: WorkoutLoggedSession) {
+    @discardableResult
+    func saveNativeWorkoutSession(_ session: WorkoutLoggedSession) -> Bool {
         let updatedSnapshot = snapshot ?? NativeProgramStore.bundledSnapshot()
-        guard var updatedSnapshot else { return }
+        guard var updatedSnapshot else {
+            historySaveError = "The training program is unavailable, so this workout could not be filed. Try again without closing the workout."
+            return false
+        }
 
         let key = storageDateKey(for: Date())
         var dayLogs = updatedSnapshot.logs[key] ?? []
-        dayLogs.append(session)
+        let isDuplicate = session.sessionId.map { sessionID in
+            dayLogs.contains { $0.sessionId == sessionID }
+        } ?? false
+        if !isDuplicate {
+            dayLogs.append(session)
+        }
         updatedSnapshot.logs[key] = dayLogs
 
         if let phase = updatedSnapshot.currentPhase, !phase.days.isEmpty {
             updatedSnapshot.settings.currentDayIndex = updatedSnapshot.recommendedDayIndex() ?? ((updatedSnapshot.settings.currentDayIndex + 1) % phase.days.count)
         }
 
-        snapshot = updatedSnapshot
+        do {
+            let encodedLogs = try Self.encodedStorageValue(updatedSnapshot.logs)
+            let encodedSettings = try Self.encodedStorageValue(updatedSnapshot.settings)
+            try historyStore.save(updatedSnapshot.logs)
 
-        persistStorageValue(updatedSnapshot.logs, key: "bf5_l")
-        persistStorageValue(updatedSnapshot.settings, key: "bf5_s")
-        WorkoutNativeStorage.save(key: "bf5_active_workout", value: nil)
-        refreshActiveWorkoutDraftStatus()
+            snapshot = updatedSnapshot
+            WorkoutNativeStorage.save(key: "bf5_l", value: encodedLogs)
+            WorkoutNativeStorage.save(key: "bf5_s", value: encodedSettings)
+            WorkoutNativeStorage.save(key: "bf5_active_workout", value: nil)
+            refreshActiveWorkoutDraftStatus()
+            historyExportURL = try? historyStore.prepareExport(updatedSnapshot.logs)
+            historyNotice = "Workout history is protected locally and ready to export."
+            historySaveError = nil
+            return true
+        } catch {
+            historySaveError = "Your workout is still open and has not been cleared. \(error.localizedDescription) Try saving again."
+            return false
+        }
+    }
+
+    func clearHistorySaveError() {
+        historySaveError = nil
     }
 
     private func evaluateNavigation(on webView: WKWebView, to screen: WorkoutSection) {
@@ -797,6 +1019,14 @@ final class WorkoutBrowserModel: ObservableObject {
             return nil
         }
         return try? JSONDecoder().decode(type, from: data)
+    }
+
+    private static func encodedStorageValue<T: Encodable>(_ value: T) throws -> String {
+        let data = try JSONEncoder().encode(value)
+        guard let encoded = String(data: data, encoding: .utf8) else {
+            throw WorkoutHistoryStoreError.invalidArchive
+        }
+        return encoded
     }
 
     private func syncNativeWorkoutSessionToWebStorage(logs: [String: [WorkoutLoggedSession]], settings: WorkoutEngineSettings) {

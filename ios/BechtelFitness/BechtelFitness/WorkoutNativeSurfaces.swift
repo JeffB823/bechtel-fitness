@@ -4220,6 +4220,8 @@ private extension Array {
 
 struct NativeProgressView: View {
     let snapshot: WorkoutEngineSnapshot
+    let historyExportURL: URL?
+    let historyNotice: String?
     let onOpenWorkout: () -> Void
 
     @State private var selectedExerciseName: String?
@@ -4245,6 +4247,7 @@ struct NativeProgressView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 progressHero
+                historyProtectionCard
                 weeklyVolumeCard
                 exerciseProgressCard
                 recentSessionsCard
@@ -4256,6 +4259,46 @@ struct NativeProgressView: View {
             if selectedExerciseName == nil {
                 selectedExerciseName = snapshot.exerciseNames.first
             }
+        }
+    }
+
+    private var historyProtectionCard: some View {
+        HStack(alignment: .center, spacing: 14) {
+            Image(systemName: "externaldrive.badge.checkmark")
+                .font(.title2)
+                .foregroundStyle(AppTheme.blue)
+                .frame(width: 44, height: 44)
+                .background(AppTheme.blue.opacity(0.12), in: Circle())
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Workout history protected")
+                    .font(.headline)
+
+                Text(historyNotice ?? "Saved on this iPhone with an automatic fallback copy.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 8)
+
+            if let historyExportURL {
+                ShareLink(item: historyExportURL) {
+                    Label("Export", systemImage: "square.and.arrow.up")
+                        .labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Export workout history")
+                .accessibilityHint("Opens the share sheet with a JSON backup of every logged workout.")
+            }
+        }
+        .padding(18)
+        .background(AppTheme.card, in: RoundedRectangle(cornerRadius: 22))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22)
+                .stroke(AppTheme.border, lineWidth: 1)
         }
     }
 
