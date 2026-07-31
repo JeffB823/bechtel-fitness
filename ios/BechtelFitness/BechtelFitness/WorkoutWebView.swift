@@ -249,7 +249,7 @@ struct WorkoutWebView: View {
             .animation(.spring(response: 0.35, dampingFraction: 0.82), value: browser.errorMessage)
             .animation(.spring(response: 0.3, dampingFraction: 0.9), value: selectedTab)
             .navigationTitle(showingLiveWorkout ? "Live Workout" : currentSection.title)
-            .navigationBarTitleDisplayMode(.large)
+            .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .top, spacing: 0) {
                 if browser.isLoading && browser.hasLoadedContent && !showingLiveWorkout {
                     ProgressView()
@@ -294,7 +294,7 @@ struct WorkoutWebView: View {
                     snapshot: snapshot,
                     isRefreshing: browser.isLoading,
                     hasActiveWorkout: browser.hasActiveWorkoutDraft,
-                    onOpenWorkout: openLiveWorkout,
+                    onOpenWorkout: openRecommendedWorkout,
                     onResumeWorkout: resumeLiveWorkout,
                     onOpenProgram: { select(.plan) }
                 )
@@ -306,7 +306,7 @@ struct WorkoutWebView: View {
                 NativeWorkoutTodayView(
                     snapshot: snapshot,
                     isRefreshing: browser.isLoading,
-                    onOpenLiveWorkout: openLiveWorkout,
+                    onOpenLiveWorkout: openRecommendedWorkout,
                     onOpenProgram: { select(.plan) }
                 )
             } else {
@@ -316,10 +316,14 @@ struct WorkoutWebView: View {
             if let snapshot = browser.snapshot {
                 NativeProgramView(
                     snapshot: snapshot,
-                    onOpenWorkout: { openLiveWorkout() },
-                    onOpenProgramWorkout: { phaseID, phaseWeek in
-                        browser.updateProgramProgress(phaseID: phaseID, phaseWeek: phaseWeek)
-                        openLiveWorkout()
+                    onOpenWorkout: { openRecommendedWorkout() },
+                    onOpenProgramWorkout: { phaseID, phaseWeek, dayIndex in
+                        let shouldResume = browser.activeDraftMatches(phaseID: phaseID, dayIndex: dayIndex)
+                        if !shouldResume {
+                            browser.discardNativeWorkoutDraft()
+                        }
+                        browser.updateProgramProgress(phaseID: phaseID, phaseWeek: phaseWeek, dayIndex: dayIndex)
+                        openLiveWorkout(resumingDraft: shouldResume)
                     },
                     onUpdateProgramProgress: { phaseID, phaseWeek in
                         browser.updateProgramProgress(phaseID: phaseID, phaseWeek: phaseWeek)
@@ -381,23 +385,43 @@ struct WorkoutWebView: View {
         }
     }
 
-    private func openLiveWorkout() {
+    private func openLiveWorkout(resumingDraft: Bool = true) {
         selectedTab = .today
-        if browser.hasActiveWorkoutDraft {
+        if resumingDraft && browser.hasActiveWorkoutDraft {
             browser.restoreNativeWorkoutDraftContext()
         }
         browser.navigate(to: .today)
-        browser.requestSnapshot()
         browser.setNativeLiveMode(true)
+        browser.requestSnapshot()
         showingLiveWorkout = true
+    }
+
+    private func openRecommendedWorkout() {
+        guard
+            let snapshot = browser.snapshot,
+            let phase = snapshot.currentPhase,
+            let dayIndex = snapshot.recommendedDayIndex()
+        else {
+            openLiveWorkout()
+            return
+        }
+
+        let shouldResume = browser.activeDraftMatches(phaseID: phase.id, dayIndex: dayIndex)
+        if !shouldResume {
+            browser.discardNativeWorkoutDraft()
+        }
+
+        let phaseWeek = min(max(snapshot.weekContext().phaseWeek, 1), 9)
+        browser.updateProgramProgress(phaseID: phase.id, phaseWeek: phaseWeek, dayIndex: dayIndex)
+        openLiveWorkout(resumingDraft: shouldResume)
     }
 
     private func resumeLiveWorkout() {
         selectedTab = .today
         browser.restoreNativeWorkoutDraftContext()
         browser.navigate(to: .today)
-        browser.requestSnapshot()
         browser.setNativeLiveMode(true)
+        browser.requestSnapshot()
         showingLiveWorkout = true
     }
 
@@ -481,8 +505,10 @@ final class WorkoutBrowserModel: ObservableObject {
 
     weak var webView: WKWebView?
     private var pendingScreen: WorkoutSection?
-    private var pendingProgramProgress: (phaseID: Int, phaseWeek: Int)?
+    private var pendingProgramProgress: (phaseID: Int, phaseWeek: Int, dayIndex: Int?)?
     private var nativeLiveModeEnabled = false
+    private var nativeLivePhaseID: Int?
+    private var nativeLiveDayIndex: Int?
 
     init(fileManager: FileManager = .default) {
         let supportURL = (try? fileManager.url(
@@ -568,11 +594,62 @@ final class WorkoutBrowserModel: ObservableObject {
 
     func setNativeLiveMode(_ enabled: Bool) {
         nativeLiveModeEnabled = enabled
+        if enabled {
+            nativeLivePhaseID = snapshot?.settings.currentPhase
+            nativeLiveDayIndex = snapshot?.settings.currentDayIndex
+        } else {
+            nativeLivePhaseID = nil
+            nativeLiveDayIndex = nil
+        }
         applyNativePresentationMode()
+    }
+
+    func receiveWebSnapshot(_ incomingSnapshot: WorkoutEngineSnapshot) {
+        var resolvedSnapshot = incomingSnapshot
+
+        // The hidden web engine continues refreshing while the native logger is
+        // open. Lock its phase/day to the workout that was actually started so
+        // a refresh cannot relabel in-memory set logs as a different workout.
+        if nativeLiveModeEnabled,
+           let nativeLivePhaseID,
+           let nativeLiveDayIndex {
+            resolvedSnapshot.settings.currentPhase = nativeLivePhaseID
+            resolvedSnapshot.settings.currentDayIndex = nativeLiveDayIndex
+        }
+
+        snapshot = resolvedSnapshot
     }
 
     func refreshActiveWorkoutDraftStatus() {
         hasActiveWorkoutDraft = WorkoutNativeStorage.value(for: "bf5_active_workout") != nil
+    }
+
+    func activeDraftMatches(phaseID: Int, dayIndex: Int) -> Bool {
+        guard
+            let rawDraft = WorkoutNativeStorage.value(for: "bf5_active_workout"),
+            let data = rawDraft.data(using: .utf8),
+            let draft = try? JSONDecoder().decode(NativeActiveWorkoutDraft.self, from: data)
+        else {
+            return false
+        }
+
+        return draft.phase == phaseID && draft.dayIndex == dayIndex
+    }
+
+    func discardNativeWorkoutDraft() {
+        WorkoutNativeStorage.save(key: "bf5_active_workout", value: nil)
+        hasActiveWorkoutDraft = false
+        webView?.evaluateJavaScript("localStorage.removeItem('bf5_active_workout');")
+    }
+
+    func receiveWebStorageValue(key: String, value: String?) {
+        // The native logger owns this key while it is open. Ignoring the web
+        // mirror here prevents a queued storage callback from restoring the
+        // workout draft that the user explicitly switched away from.
+        if nativeLiveModeEnabled && key == "bf5_active_workout" {
+            return
+        }
+        WorkoutNativeStorage.save(key: key, value: value)
     }
 
     func restoreNativeWorkoutDraftContext() {
@@ -596,11 +673,11 @@ final class WorkoutBrowserModel: ObservableObject {
         webView?.evaluateJavaScript("window.__bfNativeSetLiveMode && window.__bfNativeSetLiveMode(\(flag));")
     }
 
-    func updateProgramProgress(phaseID: Int, phaseWeek: Int) {
+    func updateProgramProgress(phaseID: Int, phaseWeek: Int, dayIndex: Int? = nil) {
         let boundedWeek = min(max(phaseWeek, 1), 9)
         let resolvedPhaseID = snapshot?.phases.first(where: { $0.id == phaseID })?.id ?? snapshot?.phases.first?.id ?? phaseID
-        pendingProgramProgress = (resolvedPhaseID, boundedWeek)
-        applyOptimisticProgramProgress(phaseID: resolvedPhaseID, phaseWeek: boundedWeek)
+        pendingProgramProgress = (resolvedPhaseID, boundedWeek, dayIndex)
+        applyOptimisticProgramProgress(phaseID: resolvedPhaseID, phaseWeek: boundedWeek, dayIndex: dayIndex)
         applyPendingProgramProgressUpdate()
     }
 
@@ -634,7 +711,7 @@ final class WorkoutBrowserModel: ObservableObject {
         updatedSnapshot.logs[key] = dayLogs
 
         if let phase = updatedSnapshot.currentPhase, !phase.days.isEmpty {
-            updatedSnapshot.settings.currentDayIndex = (updatedSnapshot.settings.currentDayIndex + 1) % phase.days.count
+            updatedSnapshot.settings.currentDayIndex = updatedSnapshot.recommendedDayIndex() ?? ((updatedSnapshot.settings.currentDayIndex + 1) % phase.days.count)
         }
 
         snapshot = updatedSnapshot
@@ -654,14 +731,16 @@ final class WorkoutBrowserModel: ObservableObject {
 
     func applyPendingProgramProgressUpdate() {
         guard let pendingProgramProgress, let webView else { return }
+        let dayIndexArgument = pendingProgramProgress.dayIndex.map(String.init) ?? "null"
         let script = """
-        (window.__bfNativeUpdateProgramProgress ? window.__bfNativeUpdateProgramProgress(\(pendingProgramProgress.phaseID), \(pendingProgramProgress.phaseWeek)) : false);
+        (window.__bfNativeUpdateProgramProgress ? window.__bfNativeUpdateProgramProgress(\(pendingProgramProgress.phaseID), \(pendingProgramProgress.phaseWeek), \(dayIndexArgument)) : false);
         """
         webView.evaluateJavaScript(script) { result, _ in
             guard (result as? Bool) == true else { return }
             DispatchQueue.main.async {
                 if self.pendingProgramProgress?.phaseID == pendingProgramProgress.phaseID,
-                   self.pendingProgramProgress?.phaseWeek == pendingProgramProgress.phaseWeek {
+                   self.pendingProgramProgress?.phaseWeek == pendingProgramProgress.phaseWeek,
+                   self.pendingProgramProgress?.dayIndex == pendingProgramProgress.dayIndex {
                     self.pendingProgramProgress = nil
                     webView.reload()
                 }
@@ -669,7 +748,7 @@ final class WorkoutBrowserModel: ObservableObject {
         }
     }
 
-    private func applyOptimisticProgramProgress(phaseID: Int, phaseWeek: Int) {
+    private func applyOptimisticProgramProgress(phaseID: Int, phaseWeek: Int, dayIndex: Int? = nil) {
         guard var snapshot else { return }
         guard let phase = snapshot.phases.first(where: { $0.id == phaseID }) ?? snapshot.phases.first else { return }
 
@@ -681,7 +760,11 @@ final class WorkoutBrowserModel: ObservableObject {
 
         snapshot.settings.startDate = storageDateKey(for: startDate)
         snapshot.settings.currentPhase = phase.id
-        snapshot.settings.currentDayIndex = previousPhaseID == phase.id && phase.days.indices.contains(previousDayIndex) ? previousDayIndex : 0
+        if let dayIndex, phase.days.indices.contains(dayIndex) {
+            snapshot.settings.currentDayIndex = dayIndex
+        } else {
+            snapshot.settings.currentDayIndex = previousPhaseID == phase.id && phase.days.indices.contains(previousDayIndex) ? previousDayIndex : 0
+        }
 
         if let data = try? JSONEncoder().encode(snapshot.settings),
            let encoded = String(data: data, encoding: .utf8) {
@@ -865,7 +948,7 @@ struct WorkoutBrowser: UIViewRepresentable {
             if message.name == "bfStorage" {
                 guard let payload = message.body as? [String: Any], let key = payload["key"] as? String else { return }
                 let value = payload["value"] as? String
-                WorkoutNativeStorage.save(key: key, value: value)
+                self.model.receiveWebStorageValue(key: key, value: value)
                 return
             }
 
@@ -875,7 +958,7 @@ struct WorkoutBrowser: UIViewRepresentable {
                 do {
                     let snapshot = try JSONDecoder().decode(WorkoutEngineSnapshot.self, from: data)
                     DispatchQueue.main.async {
-                        self.model.snapshot = snapshot
+                        self.model.receiveWebSnapshot(snapshot)
                     }
                 } catch {
                     return
@@ -1174,7 +1257,7 @@ private let nativeSnapshotBridgeScript = """
     }
   };
 
-  window.__bfNativeUpdateProgramProgress = function(phaseID, phaseWeek) {
+  window.__bfNativeUpdateProgramProgress = function(phaseID, phaseWeek, dayIndexOverride) {
     try {
       var phases = (window.WORKOUT_DATA && window.WORKOUT_DATA.phases) || [];
       var targetPhaseID = parseInt(phaseID, 10);
@@ -1189,6 +1272,9 @@ private let nativeSnapshotBridgeScript = """
       startDate.setDate(startDate.getDate() - ((absoluteWeek - 1) * 7));
 
       var dayIndex = current.currentPhase === phase.id ? (parseInt(current.currentDayIndex, 10) || 0) : 0;
+      if (dayIndexOverride !== null && dayIndexOverride !== undefined) {
+        dayIndex = parseInt(dayIndexOverride, 10) || 0;
+      }
       if (!phase.days || !phase.days[dayIndex]) {
         dayIndex = 0;
       }

@@ -31,8 +31,24 @@ final class WatchWorkoutTracker: NSObject, ObservableObject {
         currentState.reps > 0 ? "\(currentState.reps)" : "--"
     }
 
+    var weight: Double {
+        currentState.weight
+    }
+
+    var reps: Int {
+        currentState.reps
+    }
+
     var isWorkoutActive: Bool {
         currentState.isWorkoutActive
+    }
+
+    var isResting: Bool {
+        currentState.isResting
+    }
+
+    var isRestPaused: Bool {
+        currentState.isRestPaused
     }
 
     func activate() {
@@ -53,9 +69,35 @@ final class WatchWorkoutTracker: NSObject, ObservableObject {
         sendAction(.skipSet)
     }
 
+    func updateWeight(by delta: Double) {
+        let nextWeight = min(max(currentState.weight + delta, 0), 1000)
+        sendSetUpdate(weight: nextWeight, reps: currentState.reps)
+    }
+
+    func updateReps(by delta: Int) {
+        let nextReps = min(max(currentState.reps + delta, 0), 100)
+        sendSetUpdate(weight: currentState.weight, reps: nextReps)
+    }
+
+    func toggleRest() {
+        sendAction(.toggleRest)
+    }
+
+    func extendRest(by seconds: Int) {
+        sendPayload(WatchBridgePayload.restExtension(seconds: seconds))
+    }
+
+    func skipRest() {
+        sendAction(.skipRest)
+    }
+
     func restRemainingText(at date: Date) -> String {
-        guard let restEndsAt = currentState.restEndsAt else { return "Ready" }
-        let remaining = max(0, Int(restEndsAt.timeIntervalSince(date).rounded()))
+        let remaining: Int
+        if let restEndsAt = currentState.restEndsAt {
+            remaining = max(0, Int(restEndsAt.timeIntervalSince(date).rounded()))
+        } else {
+            remaining = max(0, currentState.restRemainingSeconds ?? 0)
+        }
         if remaining == 0 {
             return "Ready"
         }
@@ -63,8 +105,17 @@ final class WatchWorkoutTracker: NSObject, ObservableObject {
     }
 
     private func sendAction(_ type: WatchBridgeMessageType) {
+        sendPayload(WatchBridgePayload.action(type))
+    }
+
+    private func sendSetUpdate(weight: Double, reps: Int) {
+        currentState.weight = weight
+        currentState.reps = reps
+        sendPayload(WatchBridgePayload.setUpdate(weight: weight, reps: reps))
+    }
+
+    private func sendPayload(_ payload: [String: Any]) {
         guard WCSession.isSupported() else { return }
-        let payload = WatchBridgePayload.action(type)
 
         if WCSession.default.isReachable {
             WCSession.default.sendMessage(payload, replyHandler: nil)

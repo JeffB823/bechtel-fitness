@@ -5,6 +5,10 @@ enum WatchBridgeMessageType: String {
     case requestState
     case logSet
     case skipSet
+    case updateSet
+    case toggleRest
+    case extendRest
+    case skipRest
     case endWorkout
 }
 
@@ -16,6 +20,9 @@ struct WatchCurrentSetState: Equatable {
     var weight: Double
     var reps: Int
     var restEndsAt: Date?
+    var restRemainingSeconds: Int?
+    var isResting: Bool
+    var isRestPaused: Bool
     var updatedAt: Date
 
     static let inactive = WatchCurrentSetState(
@@ -26,6 +33,9 @@ struct WatchCurrentSetState: Equatable {
         weight: 0,
         reps: 0,
         restEndsAt: nil,
+        restRemainingSeconds: nil,
+        isResting: false,
+        isRestPaused: false,
         updatedAt: .now
     )
 
@@ -38,11 +48,16 @@ struct WatchCurrentSetState: Equatable {
             WatchBridgePayload.setProgressKey: setProgress,
             WatchBridgePayload.weightKey: weight,
             WatchBridgePayload.repsKey: reps,
+            WatchBridgePayload.isRestingKey: isResting,
+            WatchBridgePayload.isRestPausedKey: isRestPaused,
             WatchBridgePayload.updatedAtKey: updatedAt.timeIntervalSince1970
         ]
 
         if let restEndsAt {
             payload[WatchBridgePayload.restEndsAtKey] = restEndsAt.timeIntervalSince1970
+        }
+        if let restRemainingSeconds {
+            payload[WatchBridgePayload.restRemainingSecondsKey] = restRemainingSeconds
         }
 
         return payload
@@ -56,6 +71,9 @@ struct WatchCurrentSetState: Equatable {
         weight: Double,
         reps: Int,
         restEndsAt: Date?,
+        restRemainingSeconds: Int?,
+        isResting: Bool,
+        isRestPaused: Bool,
         updatedAt: Date
     ) {
         self.isWorkoutActive = isWorkoutActive
@@ -65,6 +83,9 @@ struct WatchCurrentSetState: Equatable {
         self.weight = weight
         self.reps = reps
         self.restEndsAt = restEndsAt
+        self.restRemainingSeconds = restRemainingSeconds
+        self.isResting = isResting
+        self.isRestPaused = isRestPaused
         self.updatedAt = updatedAt
     }
 
@@ -79,6 +100,9 @@ struct WatchCurrentSetState: Equatable {
         let setProgress = payload[WatchBridgePayload.setProgressKey] as? String ?? "Start on iPhone"
         let weight = payload[WatchBridgePayload.weightKey] as? Double ?? 0
         let reps = payload[WatchBridgePayload.repsKey] as? Int ?? 0
+        let restRemainingSeconds = payload[WatchBridgePayload.restRemainingSecondsKey] as? Int
+        let isResting = (payload[WatchBridgePayload.isRestingKey] as? Bool) ?? (restRemainingSeconds != nil)
+        let isRestPaused = payload[WatchBridgePayload.isRestPausedKey] as? Bool ?? false
 
         let restEndsAt: Date?
         if let timestamp = payload[WatchBridgePayload.restEndsAtKey] as? Double {
@@ -102,6 +126,9 @@ struct WatchCurrentSetState: Equatable {
             weight: weight,
             reps: reps,
             restEndsAt: restEndsAt,
+            restRemainingSeconds: restRemainingSeconds,
+            isResting: isResting,
+            isRestPaused: isRestPaused,
             updatedAt: updatedAt
         )
     }
@@ -116,6 +143,9 @@ enum WatchBridgePayload {
     static let weightKey = "weight"
     static let repsKey = "reps"
     static let restEndsAtKey = "restEndsAt"
+    static let restRemainingSecondsKey = "restRemainingSeconds"
+    static let isRestingKey = "isResting"
+    static let isRestPausedKey = "isRestPaused"
     static let updatedAtKey = "updatedAt"
 
     static func messageType(from payload: [String: Any]) -> WatchBridgeMessageType? {
@@ -127,5 +157,20 @@ enum WatchBridgePayload {
 
     static func action(_ type: WatchBridgeMessageType) -> [String: Any] {
         [typeKey: type.rawValue]
+    }
+
+    static func setUpdate(weight: Double, reps: Int) -> [String: Any] {
+        [
+            typeKey: WatchBridgeMessageType.updateSet.rawValue,
+            weightKey: weight,
+            repsKey: reps
+        ]
+    }
+
+    static func restExtension(seconds: Int) -> [String: Any] {
+        [
+            typeKey: WatchBridgeMessageType.extendRest.rawValue,
+            restRemainingSecondsKey: seconds
+        ]
     }
 }

@@ -15,8 +15,11 @@ struct WatchWorkoutRemoteView: View {
 
                     if tracker.isWorkoutActive {
                         currentSetCard
+                        setEditorCard
                         actionsCard
-                        restCard
+                        if tracker.isResting {
+                            restCard
+                        }
                     } else {
                         idleCard
                     }
@@ -95,6 +98,62 @@ struct WatchWorkoutRemoteView: View {
         .frame(maxWidth: .infinity)
     }
 
+    private var setEditorCard: some View {
+        VStack(spacing: 10) {
+            watchStepper(
+                title: "Weight",
+                value: tracker.weightText,
+                decrementLabel: "-5",
+                incrementLabel: "+5",
+                decrement: { tracker.updateWeight(by: -5) },
+                increment: { tracker.updateWeight(by: 5) }
+            )
+
+            watchStepper(
+                title: "Reps",
+                value: tracker.repsText,
+                decrementLabel: "-1",
+                incrementLabel: "+1",
+                decrement: { tracker.updateReps(by: -1) },
+                increment: { tracker.updateReps(by: 1) }
+            )
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Color.white.opacity(0.08)))
+    }
+
+    private func watchStepper(
+        title: String,
+        value: String,
+        decrementLabel: String,
+        incrementLabel: String,
+        decrement: @escaping () -> Void,
+        increment: @escaping () -> Void
+    ) -> some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text(title)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                Text(value)
+                    .font(.headline.weight(.heavy))
+                    .monospacedDigit()
+            }
+
+            HStack(spacing: 8) {
+                Button(decrementLabel, action: decrement)
+                    .buttonStyle(.bordered)
+
+                Button(incrementLabel, action: increment)
+                    .buttonStyle(.borderedProminent)
+                    .tint(.yellow)
+            }
+        }
+    }
+
     private var actionsCard: some View {
         VStack(spacing: 8) {
             Button {
@@ -117,15 +176,45 @@ struct WatchWorkoutRemoteView: View {
     }
 
     private var restCard: some View {
-        HStack {
-            Label("Rest", systemImage: "timer")
-                .font(.headline)
+        VStack(spacing: 10) {
+            HStack {
+                Label(tracker.isRestPaused ? "Paused" : "Rest", systemImage: "timer")
+                    .font(.headline)
 
-            Spacer()
+                Spacer()
 
-            Text(tracker.restRemainingText(at: now))
-                .font(.system(size: 22, weight: .heavy, design: .rounded))
-                .foregroundStyle(.yellow)
+                Text(tracker.restRemainingText(at: now))
+                    .font(.system(size: 22, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.yellow)
+                    .monospacedDigit()
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    tracker.toggleRest()
+                } label: {
+                    Image(systemName: tracker.isRestPaused ? "play.fill" : "pause.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+
+                Button {
+                    tracker.extendRest(by: 30)
+                } label: {
+                    Label("30s", systemImage: "plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+
+                Button {
+                    tracker.skipRest()
+                } label: {
+                    Image(systemName: "forward.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+            }
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 16).fill(Color.white.opacity(0.08)))

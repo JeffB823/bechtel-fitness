@@ -23,7 +23,10 @@ final class WatchConnectivityManager: NSObject, ObservableObject {
         setProgress: String,
         weight: Double,
         reps: Int,
-        restEndsAt: Date?
+        restEndsAt: Date?,
+        restRemainingSeconds: Int? = nil,
+        isResting: Bool = false,
+        isRestPaused: Bool = false
     ) {
         guard WCSession.isSupported() else { return }
         let payload = WatchCurrentSetState(
@@ -34,6 +37,9 @@ final class WatchConnectivityManager: NSObject, ObservableObject {
             weight: weight,
             reps: reps,
             restEndsAt: restEndsAt,
+            restRemainingSeconds: restRemainingSeconds,
+            isResting: isResting,
+            isRestPaused: isRestPaused,
             updatedAt: .now
         ).payload
         sendPayload(payload)
@@ -79,6 +85,14 @@ extension WatchConnectivityManager: WCSessionDelegate {
                 NotificationCenter.default.post(name: .watchSkipSetRequested, object: nil)
             case .requestState:
                 NotificationCenter.default.post(name: .watchStateSyncRequested, object: nil)
+            case .updateSet:
+                NotificationCenter.default.post(name: .watchSetUpdateRequested, object: nil, userInfo: message)
+            case .toggleRest:
+                NotificationCenter.default.post(name: .watchRestToggleRequested, object: nil)
+            case .extendRest:
+                NotificationCenter.default.post(name: .watchRestExtendRequested, object: nil, userInfo: message)
+            case .skipRest:
+                NotificationCenter.default.post(name: .watchRestSkipRequested, object: nil)
             default:
                 break
             }
@@ -96,4 +110,8 @@ extension Notification.Name {
     static let watchLogSetRequested = Notification.Name("watchLogSetRequested")
     static let watchSkipSetRequested = Notification.Name("watchSkipSetRequested")
     static let watchStateSyncRequested = Notification.Name("watchStateSyncRequested")
+    static let watchSetUpdateRequested = Notification.Name("watchSetUpdateRequested")
+    static let watchRestToggleRequested = Notification.Name("watchRestToggleRequested")
+    static let watchRestExtendRequested = Notification.Name("watchRestExtendRequested")
+    static let watchRestSkipRequested = Notification.Name("watchRestSkipRequested")
 }

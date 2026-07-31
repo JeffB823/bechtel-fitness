@@ -20,12 +20,13 @@ This keeps the workout programming in one place and avoids creating a second wor
 
 1. Open `BechtelFitness.xcodeproj` in Xcode.
 2. Go to Xcode > Settings > Accounts and make sure your Apple ID is added.
-3. Select the project, then select the `BechtelFitnessWatch` target.
+3. Select the project, then select the `BechtelFitness` iPhone target.
 4. Open Signing & Capabilities and select your Apple ID team.
-5. Keep Automatically manage signing enabled so Xcode creates the Watch provisioning profile.
-6. Select the `BechtelFitnessWatch` scheme.
-7. Select your paired Apple Watch as the run destination.
-8. Press Run.
+5. Select the `BechtelFitnessWatch` target and use the same team there.
+6. Keep Automatically manage signing enabled for both targets so Xcode creates the iPhone and Watch provisioning profiles.
+7. Select the `BechtelFitness` scheme.
+8. Select your iPhone, or the paired `iPhone + Apple Watch` destination if Xcode shows one.
+9. Press Run. Xcode embeds `BechtelFitnessWatch.app` inside the iPhone app and installs it as the companion watchOS app.
 
 If Xcode says there are no profiles for `com.jeffbechtel.BechtelFitness.watchkitapp`, let Xcode create the provisioning profile from Signing & Capabilities. If the watch destination is ineligible and the watchOS version looks blank, unlock the watch, keep it near the iPhone, and reopen Xcode after the watch finishes pairing with Developer Mode enabled.
 
