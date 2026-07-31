@@ -510,9 +510,6 @@ struct NativeWorkoutHomeView: View {
 
         ScrollView {
             VStack(spacing: canvas.sectionSpacing) {
-                if !canvas.isProMaxOptimized {
-                    quickStartCard
-                }
                 todayHero
                 weekStripCard
                 summaryGrid
@@ -529,36 +526,6 @@ struct NativeWorkoutHomeView: View {
         }
         .scrollIndicators(.hidden)
         .background(AppTheme.dashboardGradient)
-    }
-
-    private var quickStartCard: some View {
-        VStack(alignment: .leading, spacing: AppTheme.Spacing.m) {
-            VStack(alignment: .leading, spacing: AppTheme.Spacing.xs) {
-                Text("Start Today's Workout")
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(.white)
-
-                Text(todayWorkout?.name ?? "Rest day")
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.TextOnDark.secondary)
-                    .lineLimit(2)
-            }
-
-            Button(action: hasActiveWorkout ? onResumeWorkout : onOpenWorkout) {
-                Label(hasActiveWorkout ? "Resume Active Workout" : "Start Today's Workout", systemImage: hasActiveWorkout ? "arrow.clockwise" : "play.fill")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(PrimaryButtonStyle())
-            .disabled(todayWorkout == nil)
-            .accessibilityLabel(hasActiveWorkout ? "Resume Active Workout" : "Start Today's Workout")
-            .accessibilityHint(hasActiveWorkout ? "Reopens your in-progress workout." : "Opens the live workout flow for the current programmed day.")
-        }
-        .padding(AppTheme.PhoneCanvas.current.cardPadding)
-        .background(AppTheme.navy.opacity(0.92), in: RoundedRectangle(cornerRadius: AppTheme.Radius.card))
-        .overlay {
-            RoundedRectangle(cornerRadius: AppTheme.Radius.card)
-                .stroke(AppTheme.gold.opacity(0.28), lineWidth: 1)
-        }
     }
 
     private var todayHero: some View {
