@@ -59,10 +59,15 @@ struct HealthDashboardContent: View {
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.white.opacity(0.68))
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Readiness score")
+                .accessibilityValue("\(manager.readinessScoreText) out of 100")
             }
 
             ProgressView(value: manager.readinessScore)
                 .tint(AppTheme.gold)
+                .accessibilityLabel("Readiness progress")
+                .accessibilityValue("\(manager.readinessScoreText) percent")
 
             HStack {
                 Label(manager.lastUpdatedText, systemImage: manager.isRefreshing ? "arrow.triangle.2.circlepath" : "checkmark.seal.fill")
@@ -130,6 +135,9 @@ struct HealthDashboardContent: View {
             RoundedRectangle(cornerRadius: 22)
                 .stroke(AppTheme.border, lineWidth: 1)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Training readiness")
+        .accessibilityValue(manager.recoveryGuidance)
     }
 }
 
@@ -179,6 +187,9 @@ struct MetricTile: View {
             RoundedRectangle(cornerRadius: 22)
                 .stroke(AppTheme.border, lineWidth: 1)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
     }
 }
 

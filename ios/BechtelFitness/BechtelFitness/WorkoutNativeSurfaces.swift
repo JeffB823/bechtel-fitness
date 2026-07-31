@@ -2331,6 +2331,8 @@ struct NativeLiveWorkoutView: View {
                     .background(Color.white.opacity(0.1), in: Circle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Close workout")
+            .accessibilityHint("Saves your progress and returns to the workout screen.")
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(workout.name)
@@ -4005,6 +4007,8 @@ private struct NativeWorkoutStepper: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(.white.opacity(0.9))
+                .accessibilityLabel("Decrease \(title)")
+                .accessibilityValue("\(value) \(suffix)")
 
                 VStack(spacing: 1) {
                     Text(value)
@@ -4028,6 +4032,8 @@ private struct NativeWorkoutStepper: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(.white.opacity(0.9))
+                .accessibilityLabel("Increase \(title)")
+                .accessibilityValue("\(value) \(suffix)")
             }
         }
     }
@@ -4345,6 +4351,8 @@ struct NativeProgressView: View {
                 .chartYAxis {
                     AxisMarks(position: .leading)
                 }
+                .accessibilityLabel("Weekly training volume")
+                .accessibilityValue(weeklyVolumeAccessibilitySummary)
             } else {
                 Text("Log a few sessions and your weekly training volume will show up here.")
                     .font(.subheadline)
@@ -4386,6 +4394,7 @@ struct NativeProgressView: View {
                                     )
                             }
                             .buttonStyle(.plain)
+                            .accessibilityValue(selectedExerciseName == name ? "Selected" : "")
                         }
                     }
                 }
@@ -4423,6 +4432,8 @@ struct NativeProgressView: View {
                         .chartYAxis {
                             AxisMarks(position: .leading)
                         }
+                        .accessibilityLabel("\(selectedExerciseName) progress")
+                        .accessibilityValue(selectedHistoryAccessibilitySummary)
                     }
                 }
             }
@@ -4433,6 +4444,23 @@ struct NativeProgressView: View {
             RoundedRectangle(cornerRadius: 22)
                 .stroke(AppTheme.border, lineWidth: 1)
         }
+    }
+
+    private var weeklyVolumeAccessibilitySummary: String {
+        weeklyVolumes
+            .filter { $0.volume > 0 }
+            .map { "\($0.label), \(formatWholeNumber($0.volume)) pounds" }
+            .joined(separator: "; ")
+    }
+
+    private var selectedHistoryAccessibilitySummary: String {
+        guard let first = selectedHistory.first, let last = selectedHistory.last else {
+            return "No logged history"
+        }
+        if selectedHistory.count == 1 {
+            return "One session, \(last.label), \(formatWholeNumber(last.metric))"
+        }
+        return "\(selectedHistory.count) sessions, from \(formatWholeNumber(first.metric)) to \(formatWholeNumber(last.metric))"
     }
 
     private var recentSessionsCard: some View {
@@ -4747,6 +4775,9 @@ struct WorkoutHeroMetric: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 12)
         .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(value)
     }
 }
 
@@ -4797,6 +4828,9 @@ struct WorkoutSummaryTile: View {
             RoundedRectangle(cornerRadius: 22)
                 .stroke(AppTheme.border, lineWidth: 1)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue("\(value), \(subtitle)")
     }
 }
 

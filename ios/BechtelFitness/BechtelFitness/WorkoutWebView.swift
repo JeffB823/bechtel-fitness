@@ -190,32 +190,22 @@ struct WorkoutWebView: View {
                         tabContent(for: .home)
                             .tabItem { Label("Home", systemImage: AppSection.home.systemImage) }
                             .tag(AppSection.home)
-                            .accessibilityLabel("Home tab")
-                            .accessibilityHint("Shows your overview and today's quick start.")
 
                         tabContent(for: .today)
                             .tabItem { Label("Workout", systemImage: AppSection.today.systemImage) }
                             .tag(AppSection.today)
-                            .accessibilityLabel("Workout tab")
-                            .accessibilityHint("Shows today's workout and live workout start.")
 
                         tabContent(for: .plan)
                             .tabItem { Label("Program", systemImage: AppSection.plan.systemImage) }
                             .tag(AppSection.plan)
-                            .accessibilityLabel("Program tab")
-                            .accessibilityHint("Shows your program and WOD views.")
 
                         tabContent(for: .history)
                             .tabItem { Label("Progress", systemImage: AppSection.history.systemImage) }
                             .tag(AppSection.history)
-                            .accessibilityLabel("Progress tab")
-                            .accessibilityHint("Shows workout history and progress charts.")
 
                         tabContent(for: .health)
                             .tabItem { Label("Health", systemImage: AppSection.health.systemImage) }
                             .tag(AppSection.health)
-                            .accessibilityLabel("Health tab")
-                            .accessibilityHint("Shows recovery and health metrics.")
                     }
                     .tint(AppTheme.gold)
                     .transition(.opacity)
